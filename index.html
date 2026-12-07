@@ -140,8 +140,16 @@ nav{display:flex;align-items:center;justify-content:space-between;gap:16px;paddi
       .check circle{fill:var(--acc)}
       .check path{fill:none;stroke:var(--bg);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:30;stroke-dashoffset:30}
       #done:not([hidden]) .check path{transition:stroke-dashoffset .5s .25s var(--ease);stroke-dashoffset:0}
+      .queue{margin:10px 0 0;font:600 clamp(22px,2.4vw,28px)/1.15 var(--sans);letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+      .queue span{font-variant-numeric:tabular-nums}
+      .refnote{margin:8px 0 0;font-size:14px;color:var(--mute)}
+      .refbox{margin:18px 0 4px;display:grid;gap:8px}
+      .refbox label{margin:0;font-size:13px;color:var(--mute);font-weight:500}
+      .refrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}
+      .refrow .inp{height:46px;font-size:13px;padding:0 12px}
+      .refrow .btn{height:46px;padding:0 16px;font-size:14px}
       .back{background:none;border:0;padding:0;color:var(--mute);font:14px var(--sans);cursor:pointer;text-decoration:underline;text-underline-offset:3px;justify-self:start}
-      @media(max-width:420px){.row2{grid-template-columns:minmax(0,1fr)}}
+      @media(max-width:420px){.row2{grid-template-columns:minmax(0,1fr)}.refrow{grid-template-columns:minmax(0,1fr)}}
       </style>
       <form id="form" novalidate autocomplete="on">
         <p class="fhead">Where are you, right now?</p>
@@ -163,8 +171,17 @@ nav{display:flex;align-items:center;justify-content:space-between;gap:16px;paddi
     <section id="done" hidden>
       <svg class="check" viewBox="0 0 56 56" aria-hidden="true"><circle cx="28" cy="28" r="28"/><path d="M17 29l7 7 15-16"/></svg>
       <p class="fhead" id="doneh">You're on the list.</p>
-      <p class="lede" id="donep" style="margin-bottom:20px">We'll email you the day Twin opens. Until then, follow along as we build it.</p>
-      <div class="btnrow"><a class="btn" href="https://instagram.com/twin.people" target="_blank" rel="noopener">Follow @twin.people</a></div>
+      <p class="queue" id="doneq" hidden>You're #<span id="qnum">—</span> in line</p>
+      <p class="refnote" id="donemove" hidden></p>
+      <p class="lede" id="donep" style="margin-bottom:12px">We'll email you the day Twin opens. Until then, follow along as we build it.</p>
+      <div class="refbox" id="refbox" hidden>
+        <label for="reflink">Share your link — each friend who joins moves you up 1 spot</label>
+        <div class="refrow">
+          <input class="inp" id="reflink" type="text" readonly tabindex="0" aria-label="Your referral link">
+          <button class="btn ghost" type="button" id="refcopy">Copy</button>
+        </div>
+      </div>
+      <div class="btnrow" style="margin-top:16px"><a class="btn" href="https://instagram.com/twin.people" target="_blank" rel="noopener">Follow @twin.people</a></div>
     </section>
   </div>
 
@@ -355,6 +372,10 @@ footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;font-s
    Paste the Google Apps Script web-app URL into signup-endpoint.js (see README).
    On claude.ai the page still saves to the artifact database when available. */
 const ENDPOINT = (typeof window !== 'undefined' && window.TWIN_WAITLIST_ENDPOINT) || "";
+const REF_PARAM = (() => {
+  try { return new URLSearchParams(location.search).get('ref') || ''; }
+  catch (_) { return ''; }
+})();
 
 const $ = id => document.getElementById(id);
 const svg = $('svg'), gC = $('countries'), gA = $('arcs');
@@ -520,7 +541,7 @@ $('close').addEventListener('click', () => { show('intro'); $('map').classList.r
 const dbP = (window.claude && window.claude.use) ? Promise.all([window.claude.use('db'), window.claude.use('user')]).catch(() => [null,null]) : Promise.resolve([null,null]);
 async function save(rec){
   const [db, user] = await Promise.race([dbP, new Promise(r => setTimeout(() => r([null,null]), 10000))]);
-  if (db && user){ const id = await user.id(); await db.doc('waitlist/' + id).set(rec); return; }
+  if (db && user){ const id = await user.id(); await db.doc('waitlist/' + id).set(rec); return { ok: true, local: true }; }
   if (ENDPOINT){
     /* text/plain avoids a CORS preflight; required for Google Apps Script web apps. */
     const r = await fetch(ENDPOINT, {
@@ -533,10 +554,62 @@ async function save(rec){
     let body = null;
     try { body = await r.json(); } catch (_) {}
     if (body && body.ok === false) throw new Error(body.error || 'sheet rejected');
-    return;
+    return body || { ok: true };
   }
   throw new Error('no backend');
 }
+
+function referralUrl(code){
+  const u = new URL(location.href);
+  u.hash = '';
+  u.search = '';
+  u.searchParams.set('ref', code);
+  return u.toString();
+}
+
+function showQueueResult(body, name, email, countryName){
+  $('doneh').textContent = `You're on the list, ${name.split(' ')[0]}.`;
+  $('donep').textContent = `We'll write to ${email} the day Twin opens. Your twin is somewhere out there, more than 1,000 miles from ${countryName}.`;
+  const q = $('doneq'), num = $('qnum'), move = $('donemove'), box = $('refbox'), link = $('reflink');
+  if (body && typeof body.position === 'number'){
+    q.hidden = false;
+    num.textContent = String(body.position);
+  } else {
+    q.hidden = true;
+  }
+  if (body && body.moved_up > 0){
+    move.hidden = false;
+    move.textContent = body.moved_up === 1
+      ? 'You moved up 1 spot from referrals.'
+      : `You moved up ${body.moved_up} spots from referrals.`;
+  } else {
+    move.hidden = true;
+    move.textContent = '';
+  }
+  if (body && body.referral_code){
+    box.hidden = false;
+    link.value = referralUrl(body.referral_code);
+  } else {
+    box.hidden = true;
+    link.value = '';
+  }
+}
+
+$('refcopy').addEventListener('click', async () => {
+  const link = $('reflink');
+  const btn = $('refcopy');
+  const text = link.value;
+  if (!text) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+    else { link.focus(); link.select(); document.execCommand('copy'); }
+    btn.textContent = 'Copied';
+    setTimeout(() => { btn.textContent = 'Copy'; }, 1600);
+  } catch (_) {
+    link.focus(); link.select();
+    btn.textContent = 'Select & copy';
+  }
+});
 
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -548,10 +621,16 @@ $('form').addEventListener('submit', async e => {
   msg.textContent = ''; const btn = $('submit'); btn.disabled = true; btn.classList.add('busy'); $('sublabel').textContent = 'Saving';
   const d = new Date(), p = n => String(n).padStart(2,'0');
   try {
-    await save({name, email, country: c.n, joined: `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`});
+    const payload = {
+      name,
+      email,
+      country: c.n,
+      joined: `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+    };
+    if (REF_PARAM) payload.ref = REF_PARAM;
+    const body = await save(payload);
     me = c; inp.value = c.n;
-    $('doneh').textContent = `You're on the list, ${name.split(' ')[0]}.`;
-    $('donep').textContent = `We'll write to ${email} the day Twin opens. Your twin is somewhere out there, more than 1,000 miles from ${c.n}.`;
+    showQueueResult(body, name, email, c.n);
     show('done');
     $('map').classList.remove('picking');
     zoomTo([0,0,1000,470]);
