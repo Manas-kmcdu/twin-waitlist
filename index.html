@@ -348,12 +348,13 @@ footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;font-s
 </main>
 <div class="band" style="padding-block:24px"><footer><span>Twin. Coming soon.</span><span>Instagram: <a href="https://instagram.com/twin.people" target="_blank" rel="noopener">@twin.people</a></span></footer></div>
 
+<script src="signup-endpoint.js"></script>
 <script>
 {
-/* Where signups go when this page is hosted on your own domain.
-   Paste a form endpoint that accepts JSON POSTs (for example a Formspree form URL).
-   On claude.ai the page saves to the artifact's own database instead. */
-const ENDPOINT = "";
+/* Where signups go on GitHub Pages / any static host.
+   Paste the Google Apps Script web-app URL into signup-endpoint.js (see README).
+   On claude.ai the page still saves to the artifact database when available. */
+const ENDPOINT = (typeof window !== 'undefined' && window.TWIN_WAITLIST_ENDPOINT) || "";
 
 const $ = id => document.getElementById(id);
 const svg = $('svg'), gC = $('countries'), gA = $('arcs');
@@ -521,8 +522,17 @@ async function save(rec){
   const [db, user] = await Promise.race([dbP, new Promise(r => setTimeout(() => r([null,null]), 10000))]);
   if (db && user){ const id = await user.id(); await db.doc('waitlist/' + id).set(rec); return; }
   if (ENDPOINT){
-    const r = await fetch(ENDPOINT, {method:'POST', headers:{'Content-Type':'application/json','Accept':'application/json'}, body: JSON.stringify(rec)});
+    /* text/plain avoids a CORS preflight; required for Google Apps Script web apps. */
+    const r = await fetch(ENDPOINT, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: {'Content-Type': 'text/plain;charset=utf-8'},
+      body: JSON.stringify(rec)
+    });
     if (!r.ok) throw new Error('bad status');
+    let body = null;
+    try { body = await r.json(); } catch (_) {}
+    if (body && body.ok === false) throw new Error(body.error || 'sheet rejected');
     return;
   }
   throw new Error('no backend');
